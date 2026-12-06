@@ -2,17 +2,25 @@
 //!
 //!   offgrid-server --model qwen3-4b.gguf --embedding-model embed.gguf --port 8080
 //!   offgrid-server --fim-model qwen2.5-coder-1.5b.gguf   # code completion only
+//!   offgrid-server device --listen 0.0.0.0:50052          # serve this machine's GPUs to another
+//!   offgrid-server --model big.gguf --remote 192.168.1.20:50052
 
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use offgrid::{GpuLayers, ModelParams, SessionParams};
 use offgrid_server::{AppState, ServerConfig, parse_gpu_layers, router};
 
 #[derive(Parser, Debug)]
-#[command(version, about = "OpenAI-compatible local inference server (offgrid)")]
+#[command(
+    version,
+    about = "OpenAI-compatible local inference server (offgrid)",
+    args_conflicts_with_subcommands = true
+)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
     /// Chat model (GGUF).
     #[arg(short, long, env = "OFFGRID_MODEL")]
     model: Option<PathBuf>,
@@ -76,6 +84,11 @@ struct Args {
     /// Restrict to these devices (repeatable), e.g. --device Vulkan0.
     #[arg(long = "device")]
     devices: Vec<String>,
+    /// Also use the devices of another machine running `offgrid-server device` (host:port,
+    /// repeatable or comma-separated). The chat model's layers are split across them and the
+    /// local GPUs. Trusted networks only: the connection is neither authenticated nor encrypted.
+    #[arg(long = "remote", env = "OFFGRID_REMOTE", value_delimiter = ',')]
+    remotes: Vec<String>,
     /// CPU threads (default: half the hardware threads).
     #[arg(long)]
     threads: Option<i32>,
@@ -123,9 +136,32 @@ struct Args {
     image_alias: Option<String>,
 }
 
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Serve this machine's devices to an offgrid-server on another machine (--remote there).
+    /// Serves one host at a time. Trusted networks only: no authentication or encryption.
+    Device {
+        /// Address to listen on; 0.0.0.0:PORT for every interface.
+        #[arg(long, default_value = "127.0.0.1:50052", env = "OFFGRID_LISTEN")]
+        listen: String,
+        /// Devices to offer (repeatable), e.g. --device Vulkan0. Default: every GPU, else the CPU.
+        #[arg(long = "device")]
+        devices: Vec<String>,
+        /// Keep received model weights here; later loads of the same model skip the transfer.
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+        /// CPU threads when serving the CPU (default: half the hardware threads).
+        #[arg(long, default_value_t = 0)]
+        threads: usize,
+    },
+}
+
 fn main() {
     let args = Args::parse();
     init_logging();
+    if let Some(Command::Device { listen, devices, cache_dir, threads }) = args.command {
+        serve_device(&listen, devices, cache_dir, threads);
+    }
 
     let config = ServerConfig {
         model: args.model,
@@ -141,6 +177,7 @@ fn main() {
             devices: (!args.devices.is_empty()).then_some(args.devices),
             mmproj: None,
             n_cpu_moe: args.n_cpu_moe,
+            remote_devices: args.remotes.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect(),
         },
         session: SessionParams {
             n_ctx: args.ctx,
@@ -214,6 +251,23 @@ fn main() {
             .await
             .unwrap_or_else(|e| fail(e.to_string()));
     });
+}
+
+fn serve_device(listen: &str, devices: Vec<String>, cache_dir: Option<PathBuf>, threads: usize) -> ! {
+    let loopback = listen
+        .rsplit_once(':')
+        .map(|(host, _)| host.trim_start_matches('[').trim_end_matches(']'))
+        .is_some_and(|h| h == "localhost" || h.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()));
+    if !loopback {
+        log::warn!(
+            "serving devices on {listen}: anyone who can reach this port can use them and send them data; \
+             use a trusted network only"
+        );
+    }
+    let params = offgrid::RemoteServeParams { devices, cache_dir, n_threads: threads };
+    // Serves until the process is stopped; returns only when it can't start.
+    let err = offgrid::serve_remote_devices(listen, &params).unwrap_err();
+    fail(err.to_string())
 }
 
 /// Resolves when stdin reaches end-of-file (or fails): the parent closed the pipe or exited.

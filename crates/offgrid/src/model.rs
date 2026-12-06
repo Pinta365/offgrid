@@ -38,6 +38,10 @@ pub struct ModelParams {
     /// `gpu_layers`. A value of at least the layer count moves all expert weights. 0 = off;
     /// dense models are unaffected.
     pub n_cpu_moe: u32,
+    /// Machines (`host:port`) serving their devices with [`crate::serve_remote_devices`]
+    /// (`offgrid-server device`). Layers are split across these and the local GPUs by free
+    /// memory, remote ones first. Needs the `rpc` feature; trusted networks only.
+    pub remote_devices: Vec<String>,
 }
 
 /// Expert tensors (llama.cpp's `LLM_FFN_EXPS_REGEX`), in layer `blk.N` when prefixed.
@@ -113,9 +117,15 @@ impl Model {
             GpuLayers::Count(n) => n.min(i32::MAX as u32) as i32,
         };
 
+        let mut remote = Vec::new();
+        for endpoint in &params.remote_devices {
+            remote.extend(crate::remote::add_remote_devices(endpoint)?);
+        }
+        let device_names = select_devices(params.devices.as_deref(), &remote);
+
         // NULL-terminated device list; must outlive the load call.
         let mut device_list: Vec<sys::ggml_backend_dev_t> = Vec::new();
-        if let Some(names) = &params.devices {
+        if let Some(names) = &device_names {
             for name in names {
                 device_list.push(find_device(name)?);
             }
@@ -330,6 +340,55 @@ fn cpu_moe_patterns(n: u32) -> Vec<String> {
         n if n >= ALL_LAYERS => vec![format!(r"blk\.\d+{FFN_EXPS_REGEX}")],
         n => (0..n).map(|i| format!(r"blk\.{i}{FFN_EXPS_REGEX}")).collect(),
     }
+}
+
+/// Explicit device list for a load, or `None` for llama.cpp's own choice. Remote devices are
+/// registered process-wide and llama.cpp would use every one of them, so a load that doesn't
+/// ask for all registered remotes lists its devices: the requested remotes first (as llama.cpp
+/// orders them), then the given devices or llama.cpp's default local ones.
+fn select_devices(devices: Option<&[String]>, remote: &[String]) -> Option<Vec<String>> {
+    let mut list: Vec<String> = remote.to_vec();
+    match devices {
+        Some(names) => list.extend(names.iter().filter(|n| !remote.contains(n)).cloned()),
+        None if crate::remote::registered_remote_devices().iter().all(|r| remote.contains(r)) => return None,
+        None => list.extend(default_local_devices()),
+    }
+    Some(list)
+}
+
+/// llama.cpp's default device selection without remote devices: the discrete GPUs (one per
+/// physical device), or the integrated GPUs of one backend when there are none.
+fn default_local_devices() -> Vec<String> {
+    let _guard = setup_lock();
+    let mut gpus: Vec<(sys::ggml_backend_dev_t, Option<String>)> = Vec::new();
+    let mut igpus: Vec<sys::ggml_backend_dev_t> = Vec::new();
+    for i in 0..unsafe { sys::ggml_backend_dev_count() } {
+        let dev = unsafe { sys::ggml_backend_dev_get(i) };
+        if dev.is_null() || crate::backend::is_remote(dev) {
+            continue;
+        }
+        match unsafe { sys::ggml_backend_dev_type(dev) } {
+            sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU => {
+                let mut props: sys::ggml_backend_dev_props = unsafe { std::mem::zeroed() };
+                unsafe { sys::ggml_backend_dev_get_props(dev, &mut props) };
+                let id = (!props.device_id.is_null()).then(|| unsafe { cstr_to_string(props.device_id) });
+                if id.is_none() || !gpus.iter().any(|(_, other)| *other == id) {
+                    gpus.push((dev, id));
+                }
+            }
+            sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU => {
+                let same_backend = igpus.last().is_none_or(|&last| unsafe {
+                    sys::ggml_backend_dev_backend_reg(last) == sys::ggml_backend_dev_backend_reg(dev)
+                });
+                if same_backend {
+                    igpus.push(dev);
+                }
+            }
+            _ => {}
+        }
+    }
+    let chosen: Vec<_> = if gpus.is_empty() { igpus } else { gpus.into_iter().map(|(d, _)| d).collect() };
+    chosen.into_iter().map(|d| unsafe { cstr_to_string(sys::ggml_backend_dev_name(d)) }).collect()
 }
 
 fn find_device(name: &str) -> Result<sys::ggml_backend_dev_t> {

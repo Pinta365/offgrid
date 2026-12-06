@@ -15,6 +15,8 @@ default = ["vulkan"]
 vulkan = ["offgrid/vulkan"]
 cuda = ["offgrid/cuda"]
 dynamic-backends = ["offgrid/dynamic-backends"]
+# Remote devices over the network via llama.cpp's RPC backend.
+rpc = ["offgrid/rpc"]
 # /v1/images/generations (stable-diffusion.cpp; needs offgrid from git).
 image = ["offgrid/image"]
 

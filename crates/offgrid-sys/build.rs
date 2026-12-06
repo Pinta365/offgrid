@@ -37,6 +37,7 @@ fn main() {
 
     let vulkan = env::var_os("CARGO_FEATURE_VULKAN").is_some();
     let cuda = env::var_os("CARGO_FEATURE_CUDA").is_some();
+    let rpc = env::var_os("CARGO_FEATURE_RPC").is_some();
     // Portable mode: shared libs + backends as runtime-loaded modules + every CPU variant.
     let dynamic = env::var_os("CARGO_FEATURE_DYNAMIC_BACKENDS").is_some();
     let native = env::var("OFFGRID_NATIVE").map(|v| v == "1").unwrap_or(false);
@@ -80,6 +81,7 @@ fn main() {
     cfg.define("GGML_OPENMP", "OFF");
     cfg.define("GGML_VULKAN", if vulkan { "ON" } else { "OFF" });
     cfg.define("GGML_CUDA", if cuda { "ON" } else { "OFF" });
+    cfg.define("GGML_RPC", if rpc { "ON" } else { "OFF" });
 
     if dynamic {
         cfg.define("BUILD_SHARED_LIBS", "ON");
@@ -144,7 +146,7 @@ fn main() {
         println!("cargo:backend_dir={}", backend_dir.display());
     } else {
         println!("cargo:rustc-env=OFFGRID_SYS_BACKEND_DIR=");
-        link_static(&dst, image, vulkan, cuda, &target_os);
+        link_static(&dst, image, vulkan, cuda, rpc, &target_os);
     }
 }
 
@@ -337,7 +339,7 @@ fn find_vendor_archives(root: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn link_static(dst: &Path, image: bool, vulkan: bool, cuda: bool, target_os: &str) {
+fn link_static(dst: &Path, image: bool, vulkan: bool, cuda: bool, rpc: bool, target_os: &str) {
     // Dependency order (left-to-right): consumers before providers.
     let mut static_libs: Vec<&str> = if image { vec!["stable-diffusion"] } else { Vec::new() };
     static_libs.extend(["mtmd", "llama", "ggml"]);
@@ -346,6 +348,9 @@ fn link_static(dst: &Path, image: bool, vulkan: bool, cuda: bool, target_os: &st
     }
     if cuda {
         static_libs.push("ggml-cuda");
+    }
+    if rpc {
+        static_libs.push("ggml-rpc");
     }
     static_libs.push("ggml-cpu");
     // ggml-base is the leaf every other ggml archive depends on; keep it last.

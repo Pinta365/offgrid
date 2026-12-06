@@ -33,4 +33,6 @@ pub enum Error {
     Cancelled,
     #[error("image generation: {0}")]
     ImageGeneration(String),
+    #[error("remote device: {0}")]
+    Remote(String),
 }

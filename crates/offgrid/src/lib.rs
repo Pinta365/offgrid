@@ -27,6 +27,7 @@ mod json_schema;
 mod loader;
 mod media;
 mod model;
+mod remote;
 mod sampling;
 mod template;
 mod text;
@@ -45,5 +46,6 @@ pub use image::{Image, ImageModel, ImageModelParams, ImageProgress, ImageRequest
 pub use infill::{InfillChunk, InfillRequest};
 pub use media::{Media, MediaKind, media_marker};
 pub use model::{GpuLayers, Model, ModelInfo, ModelParams};
+pub use remote::{RemoteServeParams, add_remote_devices, serve_remote_devices};
 pub use sampling::SamplingParams;
 pub use tools::{FunctionCall, FunctionDef, Tool, ToolCall, ToolChoice};

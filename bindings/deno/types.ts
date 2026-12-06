@@ -12,6 +12,11 @@ export interface ModelParams {
   mmproj?: string | null;
   /** Keep the MoE expert weights of the first N layers in RAM (llama.cpp's `--n-cpu-moe`); 0 = off. */
   n_cpu_moe?: number;
+  /**
+   * Machines (`host:port`) running `offgrid-server device`: the model's layers are split across
+   * their devices and the local GPUs. Trusted networks only (no authentication or encryption).
+   */
+  remote_devices?: string[];
 }
 
 /** Options for `Model.createChat`. */
@@ -177,7 +182,7 @@ export interface DeviceInfo {
   /** Backend device name for `ModelParams.devices`, e.g. `Vulkan0`. */
   name: string;
   description: string;
-  kind: "cpu" | "gpu" | "igpu" | "accel" | "other";
+  kind: "cpu" | "gpu" | "igpu" | "accel" | "remote" | "other";
   /** Bytes. */
   memory_free: number;
   /** Bytes. */

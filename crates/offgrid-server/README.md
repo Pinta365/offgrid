@@ -16,7 +16,9 @@ fill-in-the-middle with `suffix`), `POST /infill` (llama.cpp's code completion, 
 llama.vscode), `POST /v1/embeddings`, `GET /v1/models`, `GET /health`.
 
 For memory: `--cache-type q8_0` halves the KV cache, and `--n-cpu-moe N` runs a Mixture-of-Experts model
-larger than the GPU with its expert weights in RAM.
+larger than the GPU with its expert weights in RAM. With the `rpc` feature, a model can also use the GPUs
+of other machines: run `offgrid-server device --listen 0.0.0.0:50052` on each of them and add
+`--remote host:50052` here (trusted networks only: the connection is not authenticated or encrypted).
 The prebuilt packages also serve `POST /v1/images/generations` (`--image-diffusion-model` /
 `--image-text-encoder` / `--image-vae`); from source that needs the `image` feature and offgrid from git.
 

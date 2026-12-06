@@ -67,6 +67,9 @@ pub enum DeviceKind {
     /// Integrated GPU sharing host memory.
     Igpu,
     Accel,
+    /// A device of another machine (see [`crate::add_remote_devices`]); its description is
+    /// the remote's `host:port`.
+    Remote,
     Other,
 }
 
@@ -93,6 +96,7 @@ pub fn devices() -> Vec<DeviceInfo> {
             let (mut free, mut total) = (0usize, 0usize);
             unsafe { sys::ggml_backend_dev_memory(dev, &mut free, &mut total) };
             let kind = match unsafe { sys::ggml_backend_dev_type(dev) } {
+                _ if is_remote(dev) => DeviceKind::Remote,
                 sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_CPU => DeviceKind::Cpu,
                 sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU => DeviceKind::Gpu,
                 sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU => DeviceKind::Igpu,
@@ -108,6 +112,11 @@ pub fn devices() -> Vec<DeviceInfo> {
             })
         })
         .collect()
+}
+
+/// The device belongs to llama.cpp's RPC backend (another machine).
+pub(crate) fn is_remote(dev: sys::ggml_backend_dev_t) -> bool {
+    unsafe { cstr_to_string(sys::ggml_backend_reg_name(sys::ggml_backend_dev_backend_reg(dev))) == "RPC" }
 }
 
 /// llama.cpp's CPU/backend feature summary.

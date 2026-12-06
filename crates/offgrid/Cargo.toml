@@ -16,6 +16,8 @@ vulkan = ["offgrid-sys/vulkan"]
 cuda = ["offgrid-sys/cuda"]
 # Load CPU/GPU backends at runtime from the library's directory (portable builds).
 dynamic-backends = ["offgrid-sys/dynamic-backends", "dep:libc", "dep:windows-sys"]
+# Remote devices over the network via llama.cpp's RPC backend.
+rpc = ["offgrid-sys/rpc"]
 # Image generation through stable-diffusion.cpp (needs offgrid from git; see the README).
 image = ["offgrid-sys/image", "dep:png"]
 

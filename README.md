@@ -45,7 +45,7 @@ flowchart TD
 | **Reasoning** | Thinking models' `<think>` blocks are separated into `reasoning_content` and streamed as their own events. |
 | **Vision and audio** | Images (PNG, JPEG, …) and audio (WAV, MP3, FLAC) are sent as OpenAI content parts. Several items per message and mixed image and audio both work. Encoded media is reused across turns from the KV cache and is not decoded again. |
 | **Code completion** | Fill-in-the-middle for code models with FIM tokens (Qwen2.5-Coder, ...), laid out like llama.cpp's `/infill`: extra context from other files, the code before and after the cursor, and stops at a time limit or at a less-indented line. llama.cpp's infill sampler (on by default) ends a completion once the model is unsure how to go on, which keeps suggestions short and fast. Completions that share a prefix reuse the KV cache, and chunks that moved up (an editor's window sliding down a file) are shifted into place instead of evaluated again (`cache_reuse`, as llama.cpp's `--cache-reuse`). |
-| **Memory and large models** | KV cache in 8 or 4 bits (`cache_type`: a 32k context in half the memory), and Mixture-of-Experts models larger than the GPU with their expert weights in RAM (`n_cpu_moe`, as llama.cpp's `--n-cpu-moe`), which keeps them fast at long contexts. |
+| **Memory and large models** | KV cache in 8 or 4 bits (`cache_type`: a 32k context in half the memory), and Mixture-of-Experts models larger than the GPU with their expert weights in RAM (`n_cpu_moe`, as llama.cpp's `--n-cpu-moe`), which keeps them fast at long contexts. A model can also be split across machines: the GPUs of other computers on the local network act as extra devices (`remote_devices`, llama.cpp's RPC backend). |
 | **Embeddings** | Batched and L2-normalized, with float or base64 output. |
 | **Image generation** | Text-to-image and image-to-image through [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (Z-Image, FLUX, SD 1.x/2.x/XL, ...), built on the same ggml as llama.cpp. Progress (loading, sampling, decoding) and cancellation; PNG or RGB output. Runs alongside chat in the same process. Feature `image`; included in the release packages. |
 | **Cancellation** | Requests can be cancelled from any thread. Cancellation is scoped to one request and never affects a later one. |
@@ -187,6 +187,36 @@ Options for memory and speed:
 | `--fim-ctx N` | `--ctx` | A separate, usually smaller, context for the FIM model |
 | `--exit-on-stdin-close` | off | Exit when stdin closes: an extension that keeps a pipe open takes the server down with it, even if it crashes |
 
+#### Several machines: remote devices
+
+A model too large for one machine can use the GPUs of others on the local network. Each extra
+machine serves its devices, and the server that loads the model lists them with `--remote`:
+
+```sh
+# on 192.168.1.20 (and any other helper machine)
+bin/offgrid-server device --listen 0.0.0.0:50052 [--cache-dir ~/.cache/offgrid-device]
+# on the machine clients talk to
+bin/offgrid-server --model big.gguf --remote 192.168.1.20:50052 [--remote host2:50052]
+```
+
+The chat model's layers are split across the remote devices and the local GPUs by free memory;
+the embedding and FIM models stay local. Weights travel over the network when the model loads;
+`--cache-dir` keeps them on the remote side for the next load. Every generated token crosses the
+network too, so use a fast wired network. In Rust, the C ABI and Deno the same thing is
+`ModelParams::remote_devices` (`"remote_devices": ["host:port"]`), and remote devices show up in
+`devices()` with kind `remote`.
+
+- **Trusted networks only.** The connection has no authentication or encryption: anyone who can
+  reach the port can use the devices. `device` listens on localhost unless told otherwise and
+  warns when it doesn't.
+- **Same version on every machine.** Different versions are refused when the model loads.
+- **One host at a time.** A device server serves one loading machine; another gets an error.
+- **A remote that goes away takes the host down.** Address, connection and version problems are
+  errors at load time, but llama.cpp ends the process if a remote disappears afterwards. Run the
+  server under a supervisor (systemd, a service manager) that restarts it.
+
+Needs the `rpc` feature, which the release packages include.
+
 Compatibility has been checked with the official `openai` npm SDK (`scripts/openai-compat.ts`).
 The server binds to localhost by default; use `--api-key` before exposing it.
 
@@ -298,6 +328,7 @@ cargo run --release -p offgrid --example chat -- model.gguf
 Features:
 - `--no-default-features`: CPU only
 - `--features cuda`: CUDA backend
+- `--features rpc`: remote devices (the GPUs of other machines, through llama.cpp's RPC backend)
 - `--features dynamic-backends`: the portable runtime-loaded layout used by the packages
 - `--features image`: image generation through stable-diffusion.cpp (on `offgrid`, `offgrid-ffi`
   and `offgrid-server`)
@@ -380,6 +411,8 @@ Model-backed tests are enabled through environment variables pointing at GGUF fi
 - Code completion (`ChatSession::infill`) is in the Rust API and the server, not yet in the C ABI or
   the Deno binding.
 - Embeddings are text-only. Rerankers are rejected.
+- Remote devices: a remote that disconnects while a model uses it ends the process (llama.cpp's
+  RPC client aborts), and a device server serves one host at a time.
 - Image generation isn't in the crates.io packages (stable-diffusion.cpp's sources are ~140 MB,
   mostly tokenizer vocabularies); use offgrid from git or the release packages. One image
   generates at a time per process. sd.cpp is built against llama.cpp's ggml, which lacks a few of

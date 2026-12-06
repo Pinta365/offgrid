@@ -102,7 +102,8 @@ impl AppState {
         };
         let fim = match &config.fim_model {
             Some(path) => {
-                let params = ModelParams { mmproj: None, ..config.model_params.clone() };
+                // Remote devices are for the (large) chat model only.
+                let params = ModelParams { mmproj: None, remote_devices: Vec::new(), ..config.model_params.clone() };
                 let model = load_model(path, &params)?;
                 if !model.info().infill {
                     return Err(offgrid::Error::InvalidArgument(format!(
@@ -119,7 +120,8 @@ impl AppState {
         };
         let embed = match &config.embedding_model {
             Some(path) => {
-                let params = ModelParams { mmproj: None, ..config.model_params.clone() };
+                // Remote devices are for the (large) chat model only.
+                let params = ModelParams { mmproj: None, remote_devices: Vec::new(), ..config.model_params.clone() };
                 let model = load_model(path, &params)?;
                 let emb = Embedder::new(model, &EmbedParams::default())?;
                 Some((model_id(path, &config.embedding_alias), Arc::new(Mutex::new(emb))))
