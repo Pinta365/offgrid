@@ -67,6 +67,7 @@ while IFS= read -r dll; do
         case "$low" in
             kernel32.dll|advapi32.dll|ntdll.dll|bcryptprimitives.dll) continue ;;  # bcryptprimitives: Rust std RNG (ProcessPrng), Windows 8+
             api-ms-win-*.dll) continue ;;
+            ws2_32.dll) continue ;;  # Winsock: remote devices (ggml-rpc, offgrid's endpoint check)
             vulkan-1.dll)
                 if [ "$self" = "ggml-vulkan.dll" ]; then
                     continue
