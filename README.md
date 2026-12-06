@@ -217,6 +217,33 @@ network too, so use a fast wired network. In Rust, the C ABI and Deno the same t
 
 Needs the `rpc` feature, which the release packages include.
 
+#### Several machines: a coordinator in front of several servers
+
+For more users at once, or to give machines different jobs (chat on one, images on another),
+run an `offgrid-server` on each machine and put a coordinator in front of them. Clients talk to
+the coordinator as to any offgrid-server; it loads no model itself.
+
+```sh
+bin/offgrid-server route --node 192.168.1.20:8080 --node 192.168.1.21:8080 [--port 8080] \
+                         [--api-key KEY] [--node-api-key NODE_KEY]
+```
+
+- A request goes to a node that serves the model it names. Without a model, or with an id no
+  node knows, it goes to a node with a model of the right kind (chat, code completion,
+  embeddings or images), as a single server would accept it.
+- A conversation stays on one node, keyed by its messages up to the first user message (for
+  `/infill`, the editor's `id_slot`), so follow-up turns reuse that node's KV cache. New
+  conversations go to the node with the fewest requests in flight.
+- `/v1/models` lists the models of every node that is up. Nodes are checked every 5 seconds
+  (`--poll-secs`); one that fails is skipped until it answers again, and a request whose node
+  can't be reached is sent to another one. `/health` answers 503 when no node is up.
+- Streaming passes through unchanged, and a client that disconnects cancels the generation on
+  its node.
+- The coordinator talks to the nodes over plain HTTP: keep them on a trusted network, and use
+  `--api-key` on the nodes with the same key as `--node-api-key` here.
+
+Remote devices and the coordinator combine: a node can itself use `--remote` devices.
+
 Compatibility has been checked with the official `openai` npm SDK (`scripts/openai-compat.ts`).
 The server binds to localhost by default; use `--api-key` before exposing it.
 
@@ -411,6 +438,8 @@ Model-backed tests are enabled through environment variables pointing at GGUF fi
 - Code completion (`ChatSession::infill`) is in the Rust API and the server, not yet in the C ABI or
   the Deno binding.
 - Embeddings are text-only. Rerankers are rejected.
+- The coordinator reaches its nodes over plain HTTP (no TLS), and its conversation affinity is
+  kept in memory (a restarted coordinator starts over).
 - Remote devices: a remote that disconnects while a model uses it ends the process (llama.cpp's
   RPC client aborts), and a device server serves one host at a time.
 - Image generation isn't in the crates.io packages (stable-diffusion.cpp's sources are ~140 MB,

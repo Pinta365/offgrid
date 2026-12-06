@@ -3,13 +3,15 @@
 //! Endpoints: `POST /v1/chat/completions` (incl. SSE streaming with `reasoning_content`
 //! and `tool_calls` deltas), `POST /v1/completions` (raw text, or fill-in-the-middle with
 //! `suffix`), `POST /infill` (llama.cpp-compatible), `POST /v1/embeddings`,
-//! `GET /v1/models`, `GET /health`.
+//! `GET /v1/models`, `GET /health`. [`route_router`] is the coordinator that spreads requests
+//! over several servers (`offgrid-server route`).
 
 mod completions;
 #[cfg(feature = "image")]
 mod images;
 mod openai;
 mod pool;
+mod route;
 
 use std::convert::Infallible;
 use std::path::PathBuf;
@@ -30,6 +32,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 pub use openai::ApiError;
 use pool::ChatPool;
+pub use route::{Coordinator, RouteConfig, route_router};
 
 /// Server configuration (CLI flags map 1:1).
 #[derive(Debug, Clone, Default)]
@@ -238,31 +241,33 @@ async fn auth(State(state): State<Arc<AppState>>, headers: HeaderMap, req: Reque
     next.run(req).await
 }
 
-fn model_entry(state: &AppState, id: &str) -> Value {
-    json!({"id": id, "object": "model", "created": state.created, "owned_by": "offgrid"})
+/// `kind` (an offgrid extension; OpenAI clients ignore it) tells a coordinator
+/// (`offgrid-server route`) which requests the model serves: chat, fim, embedding or image.
+fn model_entry(state: &AppState, id: &str, kind: &str) -> Value {
+    json!({"id": id, "object": "model", "created": state.created, "owned_by": "offgrid", "kind": kind})
 }
 
-/// Ids of the loaded models: chat, FIM, embedding, image.
-fn model_ids(state: &AppState) -> Vec<&str> {
+/// Ids and kinds of the loaded models: chat, FIM, embedding, image.
+fn models(state: &AppState) -> Vec<(&str, &'static str)> {
     let ids = state
         .chat
         .iter()
-        .chain(&state.fim)
-        .map(|(id, _)| id.as_str())
-        .chain(state.embed.iter().map(|(id, _)| id.as_str()));
+        .map(|(id, _)| (id.as_str(), "chat"))
+        .chain(state.fim.iter().map(|(id, _)| (id.as_str(), "fim")))
+        .chain(state.embed.iter().map(|(id, _)| (id.as_str(), "embedding")));
     #[cfg(feature = "image")]
-    let ids = ids.chain(state.image.iter().map(|(id, _)| id.as_str()));
+    let ids = ids.chain(state.image.iter().map(|(id, _)| (id.as_str(), "image")));
     ids.collect()
 }
 
 async fn list_models(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let data: Vec<Value> = model_ids(&state).into_iter().map(|id| model_entry(&state, id)).collect();
+    let data: Vec<Value> = models(&state).into_iter().map(|(id, kind)| model_entry(&state, id, kind)).collect();
     Json(json!({"object": "list", "data": data}))
 }
 
 async fn get_model(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    if model_ids(&state).contains(&id.as_str()) {
-        Json(model_entry(&state, &id)).into_response()
+    if let Some((_, kind)) = models(&state).into_iter().find(|(m, _)| *m == id) {
+        Json(model_entry(&state, &id, kind)).into_response()
     } else {
         ApiError::not_found("model not found").into_response()
     }

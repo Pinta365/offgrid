@@ -4,6 +4,7 @@
 //!   offgrid-server --fim-model qwen2.5-coder-1.5b.gguf   # code completion only
 //!   offgrid-server device --listen 0.0.0.0:50052          # serve this machine's GPUs to another
 //!   offgrid-server --model big.gguf --remote 192.168.1.20:50052
+//!   offgrid-server route --node 192.168.1.20:8080 --node 192.168.1.21:8080   # coordinator
 
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
@@ -138,6 +139,30 @@ struct Args {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Coordinator: one OpenAI-compatible endpoint in front of several offgrid-server nodes.
+    /// Loads no model; each request goes to a node serving the requested model, and a
+    /// conversation stays on the node that has it cached.
+    Route {
+        /// A node's URL or host:port (repeatable or comma-separated).
+        #[arg(long = "node", env = "OFFGRID_NODES", value_delimiter = ',', required = true)]
+        nodes: Vec<String>,
+        #[arg(long, default_value = "127.0.0.1", env = "OFFGRID_HOST")]
+        host: String,
+        #[arg(short, long, default_value_t = 8080, env = "OFFGRID_PORT")]
+        port: u16,
+        /// Require this key from clients (Authorization: Bearer KEY).
+        #[arg(long, env = "OFFGRID_API_KEY", hide_env_values = true)]
+        api_key: Option<String>,
+        /// Key the nodes require (their --api-key).
+        #[arg(long, env = "OFFGRID_NODE_API_KEY", hide_env_values = true)]
+        node_api_key: Option<String>,
+        /// Seconds between node health checks.
+        #[arg(long, default_value_t = 5)]
+        poll_secs: u64,
+        /// Max request body size in MiB.
+        #[arg(long, default_value_t = 64)]
+        max_body_mb: usize,
+    },
     /// Serve this machine's devices to an offgrid-server on another machine (--remote there).
     /// Serves one host at a time. Trusted networks only: no authentication or encryption.
     Device {
@@ -159,8 +184,21 @@ enum Command {
 fn main() {
     let args = Args::parse();
     init_logging();
-    if let Some(Command::Device { listen, devices, cache_dir, threads }) = args.command {
-        serve_device(&listen, devices, cache_dir, threads);
+    match args.command {
+        Some(Command::Device { listen, devices, cache_dir, threads }) => {
+            serve_device(&listen, devices, cache_dir, threads)
+        }
+        Some(Command::Route { nodes, host, port, api_key, node_api_key, poll_secs, max_body_mb }) => {
+            let config = offgrid_server::RouteConfig {
+                nodes,
+                api_key,
+                node_api_key,
+                max_body_bytes: max_body_mb << 20,
+                poll_interval: std::time::Duration::from_secs(poll_secs.max(1)),
+            };
+            serve_route(&host, port, config)
+        }
+        None => {}
     }
 
     let config = ServerConfig {
@@ -206,16 +244,7 @@ fn main() {
         #[cfg(feature = "image")]
         image_alias: args.image_alias,
     };
-    // IPv4/IPv6 literals ("::1" or "[::1]") and hostnames ("localhost").
-    let host = args.host.trim_start_matches('[').trim_end_matches(']').to_string();
-    // A hostname may resolve to both families; prefer IPv4 ("localhost" -> 127.0.0.1), which
-    // is what most local clients connect to.
-    let pick = |addrs: Vec<SocketAddr>| addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied();
-    let addr: SocketAddr = match (host.as_str(), args.port).to_socket_addrs().map(|a| pick(a.collect())) {
-        Ok(Some(a)) => a,
-        Ok(None) => fail(format!("--host {} resolved to no address", args.host)),
-        Err(e) => fail(format!("invalid --host/--port: {e}")),
-    };
+    let addr = resolve(&args.host, args.port);
     if !addr.ip().is_loopback() && config.api_key.is_none() {
         log::warn!("listening on {addr} without --api-key: anyone on the network can use this server");
     }
@@ -251,6 +280,39 @@ fn main() {
             .await
             .unwrap_or_else(|e| fail(e.to_string()));
     });
+}
+
+/// The address to listen on: IPv4/IPv6 literals ("::1" or "[::1]") and hostnames ("localhost").
+fn resolve(host_arg: &str, port: u16) -> SocketAddr {
+    let host = host_arg.trim_start_matches('[').trim_end_matches(']');
+    // A hostname may resolve to both families; prefer IPv4 ("localhost" -> 127.0.0.1), which
+    // is what most local clients connect to.
+    let pick = |addrs: Vec<SocketAddr>| addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied();
+    match (host, port).to_socket_addrs().map(|a| pick(a.collect())) {
+        Ok(Some(a)) => a,
+        Ok(None) => fail(format!("--host {host_arg} resolved to no address")),
+        Err(e) => fail(format!("invalid --host/--port: {e}")),
+    }
+}
+
+fn serve_route(host: &str, port: u16, config: offgrid_server::RouteConfig) -> ! {
+    let addr = resolve(host, port);
+    if !addr.ip().is_loopback() && config.api_key.is_none() {
+        log::warn!("listening on {addr} without --api-key: anyone on the network can use the nodes");
+    }
+    let coordinator = offgrid_server::Coordinator::new(&config).unwrap_or_else(|e| fail(e));
+    let runtime = tokio::runtime::Runtime::new().unwrap_or_else(|e| fail(e.to_string()));
+    runtime.block_on(async move {
+        coordinator.poll().await;
+        tokio::spawn(coordinator.clone().poll_forever());
+        let listener = tokio::net::TcpListener::bind(addr).await.unwrap_or_else(|e| fail(format!("bind {addr}: {e}")));
+        log::info!("offgrid-server coordinator listening on http://{addr}");
+        axum::serve(listener, offgrid_server::route_router(coordinator))
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+            .unwrap_or_else(|e| fail(e.to_string()));
+    });
+    std::process::exit(0)
 }
 
 fn serve_device(listen: &str, devices: Vec<String>, cache_dir: Option<PathBuf>, threads: usize) -> ! {

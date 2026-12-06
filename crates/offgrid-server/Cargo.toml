@@ -27,10 +27,11 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 log = "0.4"
+# The coordinator's client for its nodes (plain HTTP on the local network; no TLS).
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 tokio-stream = "0.1"
 
 [dev-dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }

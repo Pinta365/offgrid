@@ -19,6 +19,9 @@ For memory: `--cache-type q8_0` halves the KV cache, and `--n-cpu-moe N` runs a 
 larger than the GPU with its expert weights in RAM. With the `rpc` feature, a model can also use the GPUs
 of other machines: run `offgrid-server device --listen 0.0.0.0:50052` on each of them and add
 `--remote host:50052` here (trusted networks only: the connection is not authenticated or encrypted).
+`offgrid-server route --node host1:8080 --node host2:8080` is a coordinator: one endpoint in front of several
+servers, which sends each request to a node serving its model and keeps a conversation on the node that has
+it cached.
 The prebuilt packages also serve `POST /v1/images/generations` (`--image-diffusion-model` /
 `--image-text-encoder` / `--image-vae`); from source that needs the `image` feature and offgrid from git.
 
